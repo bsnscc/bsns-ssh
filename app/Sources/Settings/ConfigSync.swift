@@ -65,7 +65,7 @@ enum ConfigSync {
             let bundle = try ConfigService.decode(data, passphrase: pass)
             // Snippets come across too (synced ones land with run-on-connect off in apply()).
             let selection = ConfigService.ImportSelection(hosts: true, settings: true, knownHosts: true,
-                                                          keys: true, securityKeys: true, snippets: true)
+                                                          keys: true, securityKeys: true, macros: true, snippets: true)
             try await ConfigService.apply(bundle, selection: selection, hosts: hosts, knownHosts: knownHosts, agent: agent, snippets: snippets)
             DiagLog.log("sync", "autoPull ok elapsed=\(elapsedMS(since: start))ms")
         } catch {

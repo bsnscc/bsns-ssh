@@ -119,6 +119,8 @@ targets:
         group: Shared/Settings
       - path: ../app/Sources/Settings/Snippets.swift
         group: Shared/Settings
+      - path: ../app/Sources/TerminalMacros.swift
+        group: Shared/Settings
     # The command-line tool rides inside the app, beside its main executable
     # (copied with its own signature, before the app itself is signed).
     postCompileScripts:

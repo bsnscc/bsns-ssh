@@ -171,6 +171,12 @@ struct SettingsView: View {
                 Text("Drag-drop or paste (⌘V) an image onto a terminal to upload it here over SFTP. The absolute remote path is then inserted at the cursor, so you can reference it in a prompt. A leading ~ expands to your home directory on the server.")
             }
 
+            Section("Macros") {
+                NavigationLink { TerminalMacrosView() } label: {
+                    Label("Macros", systemImage: "keyboard")
+                }
+            }
+
             Section("Snippets") {
                 NavigationLink { SnippetsView() } label: {
                     Label("Snippets", systemImage: "text.badge.plus")

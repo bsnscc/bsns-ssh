@@ -15,6 +15,7 @@ struct ConfigBundle: Codable {
     var securityKeys: [ExportedSecurityKey]?
     var snippets: [Snippet]?
     var workspaces: [Workspace]?
+    var macros: [TerminalMacro]?
 }
 
 struct ExportedKey: Codable {
@@ -144,7 +145,7 @@ extension SettingsSnapshot {
 
 extension ConfigBundle {
     enum CodingKeys: String, CodingKey {
-        case version, hosts, knownHosts, settings, keys, securityKeys, snippets
+        case version, hosts, knownHosts, settings, keys, securityKeys, snippets, workspaces, macros
     }
 
     /// A host as it may appear in *either* platform's bundle: iOS writes
@@ -183,6 +184,8 @@ extension ConfigBundle {
         keys = try? c.decodeIfPresent([ExportedKey].self, forKey: .keys) ?? nil
         securityKeys = try? c.decodeIfPresent([ExportedSecurityKey].self, forKey: .securityKeys) ?? nil
         snippets = try? c.decodeIfPresent([Snippet].self, forKey: .snippets) ?? nil
+        workspaces = try? c.decodeIfPresent([Workspace].self, forKey: .workspaces)
+        macros = try? c.decodeIfPresent([TerminalMacro].self, forKey: .macros)
     }
 
     /// Decode Android's flat `{ id: base64Blob }` trusted-key map. The key type

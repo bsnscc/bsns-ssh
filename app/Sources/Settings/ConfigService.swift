@@ -5,11 +5,13 @@ import BsnsSSHCore
 @MainActor
 enum ConfigService {
     static func export(hosts: HostStore, knownHosts: KnownHostsStore, agent: AgentStore,
-                       snippets: SnippetStore, includeKeys: Bool, passphrase: String?) throws -> Data {
+                       snippets: SnippetStore, includeKeys: Bool, passphrase: String?,
+                       macroDefaults: UserDefaults = .standard) throws -> Data {
         var bundle = ConfigBundle(hosts: hosts.hosts, knownHosts: knownHosts.knownHosts,
                                   settings: .capture(), snippets: snippets.snippets)
         let workspaces = WorkspaceStore.shared.workspaces
         if !workspaces.isEmpty { bundle.workspaces = workspaces }
+        bundle.macros = TerminalMacros.saved(in: macroDefaults)
         // Invariant enforced here (not only in the UI): private keys are NEVER
         // emitted into a plaintext bundle — only when a passphrase will encrypt it.
         let encrypting = !(passphrase ?? "").isEmpty
@@ -53,7 +55,7 @@ enum ConfigService {
     }
 
     /// What the user chose to import. Hosts/settings/security-key handles default
-    /// on; trusted host keys, private keys, and executable snippets are opt-in.
+    /// on; trusted host keys, private keys, macros, and snippets are opt-in.
     /// Security-key handles are not private key material, but the same physical
     /// security key is still required to sign on the importing device.
     struct ImportSelection {
@@ -62,6 +64,7 @@ enum ConfigService {
         var knownHosts = false
         var keys = false
         var securityKeys = true
+        var macros = false      // executable config and whole-list replacement
         var snippets = false   // executable config → opt-in; imported ones never run-on-connect
     }
 
@@ -73,7 +76,7 @@ enum ConfigService {
     @discardableResult
     static func apply(_ bundle: ConfigBundle, selection: ImportSelection,
                       hosts: HostStore, knownHosts: KnownHostsStore, agent: AgentStore,
-                      snippets: SnippetStore) async throws -> ImportedKeys {
+                      snippets: SnippetStore, macroDefaults: UserDefaults = .standard) async throws -> ImportedKeys {
         var imported = ImportedKeys()
         if selection.hosts {
             try hosts.merge(bundle.hosts)
@@ -95,7 +98,11 @@ enum ConfigService {
                 if try await agent.importSecurityKeyMetadata(key) { imported.security += 1 }
             }
         }
-        return imported
+        // Match iOS 1.2: a present macro list replaces the local list only
+        // when opted in (or on trusted auto-sync). Missing is not empty.
+        if selection.macros, let macros = bundle.macros {
+            macroDefaults.set(try TerminalMacros.encode(macros), forKey: TerminalMacros.key)
+        }
         if selection.snippets {
             // A bundle (manual import OR trusted auto-sync) can never ARM run-on-
             // connect — that would let it inject an auto-running command. We keep an
@@ -110,5 +117,6 @@ enum ConfigService {
                 snippets.upsert(Snippet(id: s.id, name: s.name, command: s.command, runOnConnect: keepRun))
             }
         }
+        return imported
     }
 }

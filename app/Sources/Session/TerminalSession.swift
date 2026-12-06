@@ -288,6 +288,15 @@ final class TerminalSession: Identifiable, @unchecked Sendable {
         write(Array(text.utf8)[...])
     }
 
+    /// A macro is raw terminal input, not a shell command. Do not append a
+    /// newline or run it without an active connection and a matching host.
+    func runMacro(_ macro: TerminalMacro) {
+        guard status == .connected, macro.applies(to: spec.host) else { return }
+        let bytes = macro.bytes
+        guard !bytes.isEmpty else { return }
+        write(bytes[...])
+    }
+
     /// Upload an image dropped or pasted onto the terminal to the configured
     /// remote drop directory (over a fresh SFTP connection built from this
     /// session's spec — so it works even when the live session is mosh, which has

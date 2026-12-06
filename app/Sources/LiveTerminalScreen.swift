@@ -35,6 +35,7 @@ struct LiveTerminalScreen: View {
     @AppStorage(SettingsKey.predictiveText) private var predictiveText = false
     @AppStorage(SettingsKey.keepAwake) private var keepAwake = false
     @AppStorage(SettingsKey.showKeyBar) private var showKeyBar = true
+    @AppStorage(TerminalMacros.key) private var storedMacros = ""
     @AppStorage(SettingsKey.tmuxScrollSequence) private var tmuxScrollSequence = "C-b ["
     @AppStorage(SettingsKey.screenScrollSequence) private var screenScrollSequence = "C-a ["
     @AppStorage(SettingsKey.multiplexer) private var multiplexer = MultiplexerPref.both.rawValue
@@ -63,6 +64,10 @@ struct LiveTerminalScreen: View {
         surfaceCache.surface(for: session, themeId: themeId, fontFamily: fontFamily, fontSize: CGFloat(fontSize))
     }
     private var handle: TerminalHandle { surface.handle }
+    private var availableMacros: [TerminalMacro] {
+        TerminalMacros.decode(storedMacros).filter { $0.applies(to: session.spec.host) }
+    }
+    private var favoriteMacros: [TerminalMacro] { availableMacros.filter { $0.favorite == true } }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -86,6 +91,9 @@ struct LiveTerminalScreen: View {
                 .background(Color(uiColor: TerminalTheme.named(themeId).background.uiColor))
                 .overlay(alignment: .top) { transferBanner }
                 .overlay(alignment: .bottomTrailing) { jumpToLatestButton }
+            if paneFocused != false, !favoriteMacros.isEmpty {
+                pinnedMacroBar
+            }
             // The shortcut bar stays put whether the soft keyboard is up or down
             // (it replaces the keyboard's built-in accessory row, which is
             // suppressed while the bar is on). With a physical keyboard it
@@ -177,6 +185,23 @@ struct LiveTerminalScreen: View {
             } message: { paste in
                 Text("If the program isn't taking pastes as a block, each line runs as soon as it arrives.\n\n\(paste.preview)")
             }
+    }
+
+    private var pinnedMacroBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(favoriteMacros) { macro in
+                    Button(macro.name) { session.runMacro(macro) }
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel("Run macro \(macro.name)")
+                }
+            }
+            .controlSize(.small)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+        }
+        .background(.bar)
+        .disabled(session.status != .connected)
     }
 
     /// One row: the session tabs (scrollable, left) and the terminal actions
@@ -489,6 +514,16 @@ struct LiveTerminalScreen: View {
                       systemImage: "arrow.left.arrow.right")
             }
             Button { showSnippets = true } label: { Label("Run a snippet…", systemImage: "text.badge.plus") }
+            if !availableMacros.isEmpty {
+                Menu {
+                    ForEach(availableMacros) { macro in
+                        Button(macro.name) { session.runMacro(macro) }
+                    }
+                } label: {
+                    Label("Macros", systemImage: "bolt")
+                }
+                .disabled(session.status != .connected)
+            }
             Button { showHistory = true } label: { Label("Command history…", systemImage: "clock.arrow.circlepath") }
             Button { showHelp = true } label: { Label("Terminal Help…", systemImage: "questionmark.circle") }
             if compactBar {

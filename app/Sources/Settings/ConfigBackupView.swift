@@ -203,6 +203,9 @@ struct ConfigBackupView: View {
                 }
                 if imported.software > 0 { parts.append("\(imported.software) private key(s)") }
                 if imported.security > 0 { parts.append("\(imported.security) security-key handle(s)") }
+                if selection.macros, let macros = bundle.macros {
+                    parts.append(macros.isEmpty ? "an empty macro list" : "\(macros.count) macro(s)")
+                }
                 if selection.snippets, let count = bundle.snippets?.count, count > 0 { parts.append("\(count) snippet(s)") }
                 if selection.settings { parts.append("settings") }
                 set(parts.isEmpty ? "No new items were imported." : "Imported \(parts.joined(separator: ", ")).", error: false)
@@ -217,7 +220,7 @@ struct ConfigBackupView: View {
 
 /// Shows what an import bundle contains and lets the user choose what to apply.
 /// Hosts, settings, and security-key handles default on; trusted host keys,
-/// private keys, and snippets are opt-in because each weakens a security
+/// private keys, macros, and snippets are opt-in because each weakens a security
 /// guarantee (TOFU; key custody; executable config).
 struct ImportReviewView: View {
     let bundle: ConfigBundle
@@ -228,6 +231,7 @@ struct ImportReviewView: View {
     private var trustedCount: Int { bundle.knownHosts.allEntries.count }
     private var keyCount: Int { bundle.keys?.count ?? 0 }
     private var securityKeyCount: Int { bundle.securityKeys?.count ?? 0 }
+    private var macroCount: Int { bundle.macros?.count ?? 0 }
     private var snippetCount: Int { bundle.snippets?.count ?? 0 }
     private var runOnConnectCount: Int { bundle.snippets?.filter(\.runOnConnect).count ?? 0 }
 
@@ -246,12 +250,15 @@ struct ImportReviewView: View {
                         .disabled(trustedCount == 0)
                     Toggle("\(keyCount) private key(s)", isOn: $selection.keys)
                         .disabled(keyCount == 0)
+                    Toggle(bundle.macros?.isEmpty == true ? "Clear existing macros" : "\(macroCount) macro(s) — replace existing",
+                           isOn: $selection.macros)
+                        .disabled(bundle.macros == nil)
                     Toggle("\(snippetCount) snippet(s)", isOn: $selection.snippets)
                         .disabled(snippetCount == 0)
                 } header: {
                     Text("Security-sensitive")
                 } footer: {
-                    Text("Trusted host keys pre-trust those servers, skipping the first-connection verification prompt. Private keys are added to your agent and can sign on your behalf. Snippets are commands — imported ones won't run on connect until you enable that yourself"
+                    Text("Trusted host keys pre-trust those servers, skipping the first-connection verification prompt. Private keys are added to your agent and can sign on your behalf. Macros can send commands and replace your current macro list. Snippets are commands — imported ones won't run on connect until you enable that yourself"
                          + (runOnConnectCount > 0 ? " (\(runOnConnectCount) were marked run-on-connect)." : ".")
                          + " Security-key handles contain no private key material, but need the same physical security key to sign. Only enable sensitive items for a bundle you created and trust.")
                 }
