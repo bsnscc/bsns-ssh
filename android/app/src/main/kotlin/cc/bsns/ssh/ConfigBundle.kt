@@ -4,6 +4,7 @@ import android.content.Context
 import cc.bsns.ssh.core.SshDecoder
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.util.Base64
 
 /**
@@ -124,22 +125,24 @@ object ConfigBundle {
         var hosts = 0; var known = 0; var keys = 0; var settings = false; var snippets = 0
 
         if (sel.hosts) o.optJSONArray("hosts")?.let { arr ->
-            val hostStore = HostStore(context)
+            val incoming = mutableListOf<SavedHost>()
             for (i in 0 until arr.length()) {
                 val h = arr.optJSONObject(i) ?: continue
                 val host = h.optString("host").trim()
                 val port = h.optInt("port", 22)
                 val user = h.optString("user").trim()
-                if (host.isEmpty() || user.isEmpty() || port !in 1..65535) continue
+                if (host.isEmpty() || port !in 1..65535) continue
                 // iOS spells the key id `keyID`; accept either.
                 val keyId = h.optString("keyID").ifEmpty { h.optString("keyId") }.ifEmpty { null }
-                hostStore.add(SavedHost(host, port, user,
+                incoming.add(SavedHost(host, port, user,
                     h.optString("jump").ifEmpty { null }, h.optString("group").ifEmpty { null },
-                    keyId, h.optBoolean("useMosh", false))); hosts++
+                    keyId, h.optBoolean("useMosh", false)))
             }
+            HostStore(context).merge(incoming)
+            hosts = incoming.size
         }
         if (sel.knownHosts) o.optJSONObject("knownHosts")?.let { kh ->
-            val store = KnownHostsStore(context)
+            val entries = mutableListOf<KnownHostEntry>()
             // Two on-the-wire shapes: Android's flat `{ id: base64 }` and iOS's
             // nested `{ entries: { id: { keyType, blob } } }`. Descend into
             // `entries` when present, then read each value as either a base64
@@ -153,9 +156,11 @@ object ConfigBundle {
                 }
                 val blob = b64?.let { runCatching { Base64.getDecoder().decode(it) }.getOrNull() }
                 if (id.isNotBlank() && blob != null && isPlausibleHostKey(blob)) {
-                    store.trustRaw(id, blob); known++
+                    entries.add(KnownHostEntry(id, blob))
                 }
             }
+            KnownHostsStore(context).importEntries(entries)
+            known = entries.size
         }
         if (sel.settings) o.optJSONObject("settings")?.let { s ->
             val st = SettingsStore(context)
@@ -198,6 +203,7 @@ object ConfigBundle {
                 runCatching {
                     km.importSoftware(k.getString("algorithm"), material, k.optString("comment", "bsns"))
                 }.onSuccess { if (it == ImportResult.ADDED) keys++ }   // duplicates/unsupported don't count
+                    .onFailure { if (it is IOException) throw it }
             }
         }
         return Applied(hosts, known, keys, settings, snippets)

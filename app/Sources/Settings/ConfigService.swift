@@ -65,29 +65,37 @@ enum ConfigService {
         var snippets = false   // executable config → opt-in; imported ones never run-on-connect
     }
 
+    struct ImportedKeys {
+        var software = 0
+        var security = 0
+    }
+
+    @discardableResult
     static func apply(_ bundle: ConfigBundle, selection: ImportSelection,
                       hosts: HostStore, knownHosts: KnownHostsStore, agent: AgentStore,
-                      snippets: SnippetStore) async {
+                      snippets: SnippetStore) async throws -> ImportedKeys {
+        var imported = ImportedKeys()
         if selection.hosts {
-            hosts.merge(bundle.hosts)
+            try hosts.merge(bundle.hosts)
             // Workspaces name saved hosts, so they travel with them.
             WorkspaceStore.shared.merge(bundle.workspaces ?? [])
         }
         if selection.settings { bundle.settings.apply() }
-        if selection.knownHosts { knownHosts.merge(bundle.knownHosts) }
+        if selection.knownHosts { try knownHosts.merge(bundle.knownHosts) }
         if selection.keys {
             for k in bundle.keys ?? [] {
                 if let algo = KeyAlgorithm(rawValue: k.algorithm),
                    let key = try? FileKey.from(algorithm: algo, privateKeyMaterial: k.material, comment: k.comment) {
-                    await agent.importKey(key)
+                    if try await agent.importKey(key) { imported.software += 1 }
                 }
             }
         }
         if selection.securityKeys {
             for key in bundle.securityKeys ?? [] {
-                await agent.importSecurityKeyMetadata(key)
+                if try await agent.importSecurityKeyMetadata(key) { imported.security += 1 }
             }
         }
+        return imported
         if selection.snippets {
             // A bundle (manual import OR trusted auto-sync) can never ARM run-on-
             // connect — that would let it inject an auto-running command. We keep an

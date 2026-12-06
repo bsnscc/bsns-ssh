@@ -79,5 +79,10 @@ patch -p1 -d "$HERE/mosh-src" < "$HERE/patches/networktransport-hop.patch"
 echo "==> applying network recv() dead-socket patch"
 patch -p1 -d "$HERE/mosh-src" < "$HERE/patches/network-recv-dead-socket.patch"
 
+
+# Each app session has its own queue; protect the shared compression buffer.
+echo "==> applying compressor concurrency patch"
+patch -p1 -d "$HERE/mosh-src" < "$HERE/patches/compressor-concurrency.patch"
+
 echo "==> done. Source tree assembled under $HERE"
 rm -rf "$WORK"

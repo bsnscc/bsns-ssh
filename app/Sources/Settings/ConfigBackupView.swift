@@ -194,19 +194,21 @@ struct ConfigBackupView: View {
 
     private func applyImport(_ bundle: ConfigBundle, selection: ConfigService.ImportSelection) {
         Task {
-            await ConfigService.apply(bundle, selection: selection, hosts: hosts, knownHosts: knownHosts, agent: agent, snippets: snippets)
-            var parts: [String] = []
-            if selection.hosts, bundle.hosts.isEmpty == false { parts.append("\(bundle.hosts.count) host(s)") }
-            if selection.knownHosts, bundle.knownHosts.allEntries.isEmpty == false {
-                parts.append("\(bundle.knownHosts.allEntries.count) trusted host(s)")
+            do {
+                let imported = try await ConfigService.apply(bundle, selection: selection, hosts: hosts, knownHosts: knownHosts, agent: agent, snippets: snippets)
+                var parts: [String] = []
+                if selection.hosts, !bundle.hosts.isEmpty { parts.append("\(bundle.hosts.count) host(s)") }
+                if selection.knownHosts, !bundle.knownHosts.allEntries.isEmpty {
+                    parts.append("\(bundle.knownHosts.allEntries.count) trusted host(s)")
+                }
+                if imported.software > 0 { parts.append("\(imported.software) private key(s)") }
+                if imported.security > 0 { parts.append("\(imported.security) security-key handle(s)") }
+                if selection.snippets, let count = bundle.snippets?.count, count > 0 { parts.append("\(count) snippet(s)") }
+                if selection.settings { parts.append("settings") }
+                set(parts.isEmpty ? "No new items were imported." : "Imported \(parts.joined(separator: ", ")).", error: false)
+            } catch {
+                set("Import couldn't finish. Items already saved were kept. \(error.localizedDescription)", error: true)
             }
-            if selection.keys, let count = bundle.keys?.count, count > 0 {
-                parts.append("\(count) private key(s)")
-            }
-            if selection.securityKeys, let count = bundle.securityKeys?.count, count > 0 {
-                parts.append("\(count) security-key handle(s)")
-            }
-            set("Imported \(parts.isEmpty ? "settings" : parts.joined(separator: ", ")).", error: false)
         }
     }
 

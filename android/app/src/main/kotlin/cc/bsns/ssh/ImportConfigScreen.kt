@@ -37,6 +37,7 @@ import cc.bsns.ssh.core.SshConfigParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
 
 /** A parsed `ssh_config` awaiting confirmation — shown in a preview dialog. */
 private class PendingHosts(val hosts: List<SshConfigHost>)
@@ -70,13 +71,17 @@ fun ImportConfigScreen(onBack: () -> Unit) {
     // known_hosts → trust each recovered entry (hashed lines can't be imported).
     val pickKnown = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         scope.launch {
-            val n = withContext(Dispatchers.IO) {
+            val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val store = KnownHostsStore(context)
-                    KnownHostsParser.parse(readText(uri) ?: "").onEach { store.trustRaw(it.id, it.blob) }.size
-                }.getOrDefault(0)
+                    val entries = KnownHostsParser.parse(readText(uri) ?: "").map { KnownHostEntry(it.id, it.blob) }
+                    KnownHostsStore(context).importEntries(entries)
+                    entries.size
+                }
             }
-            status = if (n > 0) "trusted $n host key(s)" else "no usable host keys (hashed entries can't be imported)"
+            status = result.fold(
+                onSuccess = { if (it > 0) "trusted $it host key(s)" else "no usable host keys (hashed entries can't be imported)" },
+                onFailure = { if (it is IOException) it.message else "couldn't read that file" },
+            )
         }
     }
 
@@ -93,6 +98,8 @@ fun ImportConfigScreen(onBack: () -> Unit) {
                         ImportResult.UNSUPPORTED -> "that key type isn't supported yet"
                     }
                 } catch (e: KeyImportException) {
+                    e.message ?: "couldn't import that key"
+                } catch (e: IOException) {
                     e.message ?: "couldn't import that key"
                 } catch (e: Exception) {
                     "couldn't read that file"
@@ -160,16 +167,17 @@ fun ImportConfigScreen(onBack: () -> Unit) {
                     val hosts = p.hosts
                     pendingHosts = null
                     scope.launch {
-                        val n = withContext(Dispatchers.IO) {
-                            val store = HostStore(context)
-                            var added = 0
-                            hosts.forEach { h ->
-                                store.add(SavedHost(h.hostName, h.port, h.user ?: "", h.proxyJump))
-                                added++
+                        val result = withContext(Dispatchers.IO) {
+                            runCatching {
+                                HostStore(context).merge(hosts.map { h ->
+                                    SavedHost(h.hostName, h.port, h.user ?: "", h.proxyJump)
+                                })
                             }
-                            added
                         }
-                        status = "imported $n host(s)"
+                        status = result.fold(
+                            onSuccess = { "saved ${hosts.size} host(s)" },
+                            onFailure = { "couldn't save hosts" },
+                        )
                     }
                 }) { Text("Import") }
             },

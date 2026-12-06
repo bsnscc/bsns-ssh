@@ -21,6 +21,7 @@ struct ConnectView: View {
     /// for now, so mosh / SFTP / install-key are disabled (they'd go direct).
     private var hasJump: Bool { !jump.trimmingCharacters(in: .whitespaces).isEmpty }
 
+    @State private var name = ""
     @State private var host = ""
     @State private var port = "22"
     @State private var user = ""
@@ -266,6 +267,9 @@ struct ConnectView: View {
 
     @ViewBuilder private var serverSection: some View {
         Section("Server") {
+            FieldRow(label: "name") {
+                TextField("optional · e.g. Production", text: $name).autocorrectionDisabled()
+            }
             FieldRow(label: "host") {
                 TextField("example.com", text: $host).autocorrectionDisabled().textInputAutocapitalization(.never)
                 TextField("22", text: $port).keyboardType(.numberPad).frame(width: 52).multilineTextAlignment(.trailing)
@@ -481,6 +485,7 @@ struct ConnectView: View {
         group = ""; jump = ""
         tmuxSession = s.tmuxSession ?? ""
         let saved = hostStore.hosts.first { $0.host == s.host && $0.user == s.user }
+        name = saved?.label ?? ""
         routesText = (saved?.routes ?? []).joined(separator: ", ")
         if let blob = s.keyBlob, let mine = store.identities.first(where: { $0.blob == blob }) {
             selectedKeyFP = fp(mine)
@@ -492,6 +497,7 @@ struct ConnectView: View {
     }
 
     private func loadHost(_ saved: SavedHost) {
+        name = saved.label
         host = saved.host; port = String(saved.port); user = saved.user
         useMosh = saved.useMosh ?? false
         group = saved.group ?? ""; jump = saved.jump ?? ""
@@ -515,7 +521,7 @@ struct ConnectView: View {
     }
 
     private func saveHost() {
-        hostStore.add(SavedHost(label: "", host: host, port: Int(port) ?? 22, user: user,
+        hostStore.add(SavedHost(label: name.trimmingCharacters(in: .whitespacesAndNewlines), host: host, port: Int(port) ?? 22, user: user,
                                 useMosh: useMosh,
                                 jump: jump.trimmingCharacters(in: .whitespaces).isEmpty ? nil : jump.trimmingCharacters(in: .whitespaces),
                                 group: group.trimmingCharacters(in: .whitespaces).isEmpty ? nil : group.trimmingCharacters(in: .whitespaces),
@@ -560,13 +566,15 @@ struct ConnectView: View {
         let known = knownHostsStore.knownHosts
         let pw = password.isEmpty ? nil : password
         let keyBlob = selectedKey?.blob
+        let displayName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         Task {
             do {
                 try await shell.connect(host: host, port: portValue, user: user, agent: store.agent,
                                         knownHosts: known, password: pw, jump: hop, keyBlob: keyBlob)
                 await MainActor.run {
                     busy = false
-                    let title = hop.map { "\(user)@\(host) ⇢ \($0.host)" } ?? "\(user)@\(host)"
+                    let baseTitle = displayName.isEmpty ? "\(user)@\(host)" : displayName
+                    let title = hop.map { "\(baseTitle) ⇢ \($0.host)" } ?? baseTitle
                     let spec = TerminalSession.Spec(host: host, port: portValue, user: user,
                                                     agent: store.agent,
                                                     knownHosts: knownHostsStore.knownHosts, jump: hop,
@@ -599,6 +607,8 @@ struct ConnectView: View {
                                         knownHosts: knownHostsStore.knownHosts, useMosh: true,
                                         keyBlob: selectedKey?.blob, tmuxSession: tmuxName)
         let hostName = host, userName = user
+        let displayName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = "\(displayName.isEmpty ? "\(userName)@\(hostName)" : displayName) · mosh"
         // The session id is minted up front: the bootstrap records the server it
         // starts against it, so a later reconnect knows which server it replaced
         // and can reap it (see MoshServerRegistry).
@@ -619,7 +629,7 @@ struct ConnectView: View {
                 }
                 await MainActor.run {
                     busy = false
-                    let s = TerminalSession(id: sessionID, spec: spec, title: "\(userName)@\(hostName) · mosh")
+                    let s = TerminalSession(id: sessionID, spec: spec, title: title)
                     s.restorable = RestorableSession(id: s.id, title: s.title, host: hostName,
                                                      port: portValue, user: userName, useMosh: true,
                                                      keyBlob: spec.keyBlob, tmuxSession: spec.tmuxSession)

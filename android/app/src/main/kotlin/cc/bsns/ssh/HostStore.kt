@@ -3,6 +3,7 @@ package cc.bsns.ssh
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 
 /** A saved connection target. `jump` is an optional ProxyJump spec
  *  ("user@bastion[:port][,user@bastion2…]") used by the host-chain connect path;
@@ -38,7 +39,7 @@ class HostStore(context: Context) {
         emptyList()   // never crash the connect screen on a corrupt store
     }
 
-    private fun save(hosts: List<SavedHost>) {
+    private fun save(hosts: List<SavedHost>): Boolean {
         val arr = JSONArray()
         hosts.forEach {
             val o = JSONObject().put("host", it.host).put("port", it.port).put("user", it.user)
@@ -50,17 +51,21 @@ class HostStore(context: Context) {
         }
         // commit() (synchronous) so a saved host survives even if the process is
         // killed right after — apply()'s background write can be lost.
-        prefs.edit().putString("list", arr.toString()).commit()
+        return prefs.edit().putString("list", arr.toString()).commit()
     }
 
     /** Add or update by label — re-saving an existing host refreshes its
      *  group / jump rather than silently keeping the old entry. */
-    fun add(host: SavedHost): List<SavedHost> {
+    fun add(host: SavedHost): List<SavedHost> = merge(listOf(host))
+
+    fun merge(incoming: List<SavedHost>): List<SavedHost> {
         val list = load().toMutableList()
-        val i = list.indexOfFirst { it.label == host.label }
-        if (i >= 0) list[i] = host else list.add(host)
-        save(list)
-        return list
+        if (incoming.isEmpty()) return list
+        val byLabel = list.associateByTo(linkedMapOf()) { it.label }
+        incoming.forEach { byLabel[it.label] = it }
+        val updated = byLabel.values.toList()
+        if (!save(updated)) throw IOException("Couldn't save hosts.")
+        return updated
     }
 
     fun remove(host: SavedHost): List<SavedHost> {

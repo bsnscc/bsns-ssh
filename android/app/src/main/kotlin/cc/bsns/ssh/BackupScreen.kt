@@ -230,7 +230,10 @@ fun BackupScreen(onBack: () -> Unit) {
                         }
                         status = result.fold(
                             onSuccess = { if (it.isEmpty) "nothing to import" else it.summary },
-                            onFailure = { "import failed — the backup may be damaged" },
+                            onFailure = {
+                                if (it is java.io.IOException) "import couldn't finish saving — items already saved were kept"
+                                else "import failed — the backup may be damaged"
+                            },
                         )
                     }
                 }) { Text("Import") }

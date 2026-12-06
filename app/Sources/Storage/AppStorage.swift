@@ -29,10 +29,18 @@ struct SavedHost: Codable, Identifiable, Hashable {
     var routes: [String]?
 }
 
-private func appSupportURL(_ name: String) -> URL {
-    let dir = AppPaths.support
-    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    return dir.appendingPathComponent(name)
+/// A missing file is a new store. Protected or corrupt files must be retried,
+/// never interpreted as an empty store and overwritten by the next import.
+private func loadConfig<Value: Decodable>(from url: URL, empty: Value) throws -> Value {
+    let data: Data
+    do { data = try Data(contentsOf: url) }
+    catch let error as CocoaError where error.code == .fileReadNoSuchFile { return empty }
+    return try JSONDecoder().decode(Value.self, from: data)
+}
+
+private func writeConfig<Value: Encodable>(_ value: Value, to url: URL) throws {
+    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try JSONEncoder().encode(value).write(to: url, options: .atomic)
 }
 
 /// Saved hosts, persisted to a JSON file (host configs aren't secret).
@@ -40,13 +48,18 @@ private func appSupportURL(_ name: String) -> URL {
 @Observable
 final class HostStore {
     private(set) var hosts: [SavedHost] = []
-    private let url = appSupportURL("hosts.json")
+    private let url: URL
+    private var loaded = false
 
-    init() {
-        if let data = try? Data(contentsOf: url),
-           let decoded = try? JSONDecoder().decode([SavedHost].self, from: data) {
-            hosts = decoded
-        }
+    init(url: URL = AppPaths.support.appendingPathComponent("hosts.json"), loadImmediately: Bool = true) {
+        self.url = url
+        if loadImmediately { try? loadIfNeeded() }
+    }
+
+    func loadIfNeeded() throws {
+        guard !loaded else { return }
+        hosts = try loadConfig(from: url, empty: [])
+        loaded = true
         publishRoutes()
     }
 
@@ -55,55 +68,54 @@ final class HostStore {
     }
 
     /// Identity of a saved host: the same `user@host:port` triple is the "same"
-    /// host. Saving it again overwrites the entry (refreshing label / mosh / jump
-    /// / group) rather than appending a duplicate; identical settings are a no-op.
+    /// host. Saving it again overwrites the entry and keeps the same row ID.
     private func identity(_ h: SavedHost) -> String { "\(h.user)@\(h.host):\(h.port)" }
 
     func add(_ host: SavedHost) {
-        if let i = hosts.firstIndex(where: { identity($0) == identity(host) }) {
-            var updated = host
-            updated.id = hosts[i].id     // keep the list row's identity stable
-            hosts[i] = updated
-        } else {
-            hosts.append(host)
-        }
-        save()
+        do { try merge([host]) }
+        catch { DiagLog.log("storage", "host save failed: \(error.localizedDescription)") }
     }
 
-    func remove(_ host: SavedHost) { hosts.removeAll { $0.id == host.id }; save() }
+    func remove(_ host: SavedHost) {
+        do {
+            try loadIfNeeded()
+            try save(hosts.filter { $0.id != host.id })
+        } catch { DiagLog.log("storage", "host removal failed: \(error.localizedDescription)") }
+    }
 
-    /// Merge imported/pulled hosts: update an existing entry in place when it
-    /// matches by user@host:port (so a pull reflects changes to a host, not just
-    /// new ones), and append the rest. Upsert, not append-only.
-    func merge(_ incoming: [SavedHost]) {
+    /// Merge imported/pulled hosts, updating matches and appending the rest.
+    func merge(_ incoming: [SavedHost]) throws {
+        guard !incoming.isEmpty else { return }
+        try loadIfNeeded()
+        var updated = hosts
         for h in incoming {
-            if let i = hosts.firstIndex(where: { identity($0) == identity(h) }) {
-                var updated = h
-                updated.id = hosts[i].id     // keep the list row's identity stable
-                hosts[i] = updated
+            if let i = updated.firstIndex(where: { identity($0) == identity(h) }) {
+                var replacement = h
+                replacement.id = updated[i].id
+                updated[i] = replacement
             } else {
-                hosts.append(h)
+                updated.append(h)
             }
         }
-        save()
+        try save(updated)
     }
 
-    /// Import `ssh_config` Host blocks as saved hosts (carrying ProxyJump). Returns
-    /// the count imported.
-    @discardableResult
-    func importConfig(_ configHosts: [SSHConfigHost]) -> Int {
-        let mapped = configHosts.map {
+    /// Import `ssh_config` Host blocks (carrying ProxyJump), counting new hosts.
+    func importConfig(_ configHosts: [SSHConfigHost]) throws -> Int {
+        try loadIfNeeded()
+        let before = hosts.count
+        try merge(configHosts.map {
             SavedHost(label: $0.alias == $0.hostName ? "" : $0.alias,
                       host: $0.hostName, port: $0.port, user: $0.user ?? "",
                       jump: $0.proxyJump)
-        }
-        let before = hosts.count
-        merge(mapped)
+        })
         return hosts.count - before
     }
 
-    private func save() {
-        try? JSONEncoder().encode(hosts).write(to: url)
+    private func save(_ updated: [SavedHost]) throws {
+        guard updated != hosts else { return }
+        try writeConfig(updated, to: url)
+        hosts = updated
         publishRoutes()
     }
 }
@@ -114,49 +126,62 @@ final class HostStore {
 @Observable
 final class KnownHostsStore {
     private(set) var knownHosts = KnownHosts()
-    private let url = appSupportURL("known_hosts.json")
+    private let url: URL
+    private var loaded = false
 
-    init() {
-        if let data = try? Data(contentsOf: url),
-           let decoded = try? JSONDecoder().decode(KnownHosts.self, from: data) {
-            knownHosts = decoded
-        }
+    init(url: URL = AppPaths.support.appendingPathComponent("known_hosts.json"), loadImmediately: Bool = true) {
+        self.url = url
+        if loadImmediately { try? loadIfNeeded() }
+    }
+
+    func loadIfNeeded() throws {
+        guard !loaded else { return }
+        knownHosts = try loadConfig(from: url, empty: KnownHosts())
+        loaded = true
     }
 
     func trust(host: String, port: UInt16, key: HostKey) {
-        var updated = knownHosts
-        updated.trust(host: host, port: port, key: key)
-        knownHosts = updated
-        try? JSONEncoder().encode(knownHosts).write(to: url)
+        do {
+            try loadIfNeeded()
+            var updated = knownHosts
+            updated.trust(host: host, port: port, key: key)
+            try save(updated)
+        } catch { DiagLog.log("storage", "host trust save failed: \(error.localizedDescription)") }
     }
 
     func forget(_ identifier: String) {
-        var updated = knownHosts
-        updated.forget(identifier)
-        knownHosts = updated
-        try? JSONEncoder().encode(knownHosts).write(to: url)
+        do {
+            try loadIfNeeded()
+            var updated = knownHosts
+            updated.forget(identifier)
+            try save(updated)
+        } catch { DiagLog.log("storage", "host trust removal failed: \(error.localizedDescription)") }
     }
 
     /// Union imported trusted hosts into ours (existing entries win on conflict).
-    func merge(_ incoming: KnownHosts) {
-        knownHosts = KnownHosts(entries: incoming.allEntries.merging(knownHosts.allEntries) { _, mine in mine })
-        try? JSONEncoder().encode(knownHosts).write(to: url)
+    func merge(_ incoming: KnownHosts) throws {
+        guard !incoming.allEntries.isEmpty else { return }
+        try loadIfNeeded()
+        try save(KnownHosts(entries: incoming.allEntries.merging(knownHosts.allEntries) { _, mine in mine }))
     }
 
     /// Trust host keys parsed from a `known_hosts` file (existing entries win).
-    /// The key type is read from the blob's leading SSH string. Returns the count.
-    @discardableResult
-    func importEntries(_ imported: [KnownHostImport]) -> Int {
+    func importEntries(_ imported: [KnownHostImport]) throws -> Int {
+        try loadIfNeeded()
         var entries = knownHosts.allEntries
-        var added = 0
+        let before = entries.count
         for e in imported where entries[e.identifier] == nil {
             var dec = SSHDecoder(e.blob)
             let keyType = (try? dec.readStringUTF8()) ?? "ssh-unknown"
             entries[e.identifier] = HostKey(keyType: keyType, blob: e.blob)
-            added += 1
         }
-        knownHosts = KnownHosts(entries: entries)
-        try? JSONEncoder().encode(knownHosts).write(to: url)
-        return added
+        try save(KnownHosts(entries: entries))
+        return entries.count - before
+    }
+
+    private func save(_ updated: KnownHosts) throws {
+        guard updated.allEntries != knownHosts.allEntries else { return }
+        try writeConfig(updated, to: url)
+        knownHosts = updated
     }
 }

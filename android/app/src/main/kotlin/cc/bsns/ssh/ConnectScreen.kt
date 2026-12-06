@@ -552,10 +552,14 @@ fun ConnectScreen(
                     val p = validPort(port)
                     if (p == null) { status = "port must be a number from 1 to 65535" }
                     else {
-                        savedHosts = hostStore.add(SavedHost(host, p, user,
-                            jump = jump.trim().ifEmpty { null }, group = group.trim().ifEmpty { null },
-                            keyId = key.id, useMosh = useMosh))
-                        status = "saved $user@$host"
+                        try {
+                            savedHosts = hostStore.add(SavedHost(host, p, user,
+                                jump = jump.trim().ifEmpty { null }, group = group.trim().ifEmpty { null },
+                                keyId = key.id, useMosh = useMosh))
+                            status = "saved $user@$host"
+                        } catch (_: java.io.IOException) {
+                            status = "couldn't save host"
+                        }
                     }
                 }
                 RowDivider()

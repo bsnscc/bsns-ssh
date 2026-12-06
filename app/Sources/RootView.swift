@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UserNotifications
 import BsnsSSHCore
 
@@ -16,6 +17,7 @@ struct RootView: View {
     @Environment(MachineBoard.self) private var machines
     @Environment(\.scenePhase) private var scenePhase
     @State private var homeTab = ProcessInfo.processInfo.environment["BSNS_DEV_TAB"] ?? "connect"
+    @State private var didStartRestore = false
     @State private var didRestore = false
 
     var body: some View {
@@ -44,9 +46,6 @@ struct RootView: View {
         }
         .tint(Brand.accent)   // brand accent on every control, link, and selection
         .task {
-            // What a shortcut's actions work with.
-            let context = AppContext.shared
-            context.store = store; context.hosts = hosts; context.knownHosts = knownHosts; context.sessions = sessions
             PhoneKeyServer.shared.configure(agent: store.agent)
             PhoneInbox.shared.resume()
             // Machines: nothing runs on this device itself, so only saved hosts.
@@ -54,19 +53,18 @@ struct RootView: View {
             machines.sync(hosts: hosts.hosts, localName: nil)
             await maybeDevAutoConnect()
         }
-        // Auto-sync: pull + merge the user's folder on launch; push when backgrounded.
-        // Then auto-reconnect any sessions that were open when iOS killed the app —
-        // after the pull so synced keys are available for the reconnect's auth.
-        .task {
-            sessions.restore = sessionRestore
-            await ConfigSync.autoPull(sync: sync, hosts: hosts, knownHosts: knownHosts, agent: store, snippets: snippets)
-            restoreSessions()
-            handoff.publish(sessionRestore.sessions, sync: sync)
-            await handoff.refresh(sync: sync)
+        .task { await restoreWhenAvailable() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+            Task { await restoreWhenAvailable() }
         }
         // A bsns-ssh:// link opens a saved host or a workspace.
         .onOpenURL { url in
-            linkProblem = SessionOpener.follow(url, hosts: hosts, sessions: sessions, store: store, knownHosts: knownHosts)
+            Task {
+                do {
+                    try await loadLocalConfig()
+                    linkProblem = SessionOpener.follow(url, hosts: hosts, sessions: sessions, store: store, knownHosts: knownHosts)
+                } catch { linkProblem = error.localizedDescription }
+            }
         }
         .alert("Couldn't open that link", isPresented: Binding(get: { linkProblem != nil }, set: { if !$0 { linkProblem = nil } })) {
             Button("OK", role: .cancel) { }
@@ -79,17 +77,47 @@ struct RootView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
-                Task { await PhoneInbox.shared.refresh() }
+                Task {
+                    await restoreWhenAvailable()
+                    await PhoneInbox.shared.refresh()
+                }
                 // Picking the phone up is when a session left open elsewhere matters.
                 handoff.publish(sessionRestore.sessions, sync: sync)
                 Task { await handoff.refresh(sync: sync) }
             }
             DiagLog.log("app", "scenePhase=\(String(describing: phase)) activeSessions=\(sessions.sessions.count)")
-            if phase == .background {
+            if phase == .background, didRestore, UIApplication.shared.isProtectedDataAvailable {
                 DiagLog.log("sync", "autoPush requested on background")
                 ConfigSync.autoPush(sync: sync, hosts: hosts, knownHosts: knownHosts, agent: store, snippets: snippets)
             }
         }
+    }
+
+    private func loadLocalConfig() async throws {
+        try hosts.loadIfNeeded()
+        try knownHosts.loadIfNeeded()
+        try await store.loadIfNeeded()
+    }
+
+    /// A notification can launch us while the phone is locked. In that case
+    /// wait for protected data before loading config, syncing, or reconnecting.
+    private func restoreWhenAvailable() async {
+        guard !didStartRestore, UIApplication.shared.isProtectedDataAvailable else { return }
+        do { try await loadLocalConfig() }
+        catch {
+            DiagLog.log("storage", "startup load deferred: \(error.localizedDescription)")
+            return
+        }
+        guard !didStartRestore, UIApplication.shared.isProtectedDataAvailable else { return }
+        didStartRestore = true
+        sessions.restore = sessionRestore
+        // Shortcuts can now use the local hosts and keys, even before sync.
+        let context = AppContext.shared
+        context.store = store; context.hosts = hosts; context.knownHosts = knownHosts; context.sessions = sessions
+        await ConfigSync.autoPull(sync: sync, hosts: hosts, knownHosts: knownHosts, agent: store, snippets: snippets)
+        restoreSessions()
+        handoff.publish(sessionRestore.sessions, sync: sync)
+        await handoff.refresh(sync: sync)
     }
 
     /// Re-create and reconnect the sessions that were open when the app was last

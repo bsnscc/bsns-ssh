@@ -2,6 +2,7 @@ package cc.bsns.ssh
 
 import android.content.Context
 import cc.bsns.ssh.core.SshKeyFormat
+import java.io.IOException
 import java.util.Base64
 
 /** A trusted host entry, for the known-hosts manager. */
@@ -24,9 +25,14 @@ class KnownHostsStore(context: Context) {
         prefs.edit().remove(id).apply()
     }
 
-    /** Trust by the raw store key (host or "[host]:port"), for config import. */
-    fun trustRaw(id: String, blob: ByteArray) {
-        prefs.edit().putString(id, Base64.getEncoder().encodeToString(blob)).apply()
+    /** Trust by raw store key (host or "[host]:port"), for config import. */
+    fun importEntries(entries: List<KnownHostEntry>) {
+        if (entries.isEmpty()) return
+        val editor = prefs.edit()
+        for (entry in entries) {
+            editor.putString(entry.id, Base64.getEncoder().encodeToString(entry.blob))
+        }
+        if (!editor.commit()) throw IOException("Couldn't save trusted host keys.")
     }
 
     fun trustedBlob(host: String, port: Int): ByteArray? =

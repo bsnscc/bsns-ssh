@@ -3,8 +3,8 @@ import SwiftUI
 @main
 struct BsnsSSHApp: App {
     @State private var store = AgentStore()
-    @State private var hosts = HostStore()
-    @State private var knownHosts = KnownHostsStore()
+    @State private var hosts = HostStore(loadImmediately: false)
+    @State private var knownHosts = KnownHostsStore(loadImmediately: false)
     @State private var sessions = SessionStore()
     @State private var surfaces = TerminalSurfaceCache()
     @State private var sync = SyncStore()

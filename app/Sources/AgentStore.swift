@@ -16,16 +16,29 @@ final class AgentStore {
     private(set) var securityKeyIDs: Set<String> = []
     /// Automation keys (fingerprint → the hosts each may sign in to).
     private(set) var peerKeyHosts: [String: [String]] = [:]
+    @ObservationIgnored private var didLoad = false
+    @ObservationIgnored private var loadTask: Task<Void, Error>?
 
     /// Whether this device can create Secure Enclave keys (false on the simulator).
     var enclaveAvailable: Bool { SecureEnclaveKey.isAvailable }
 
     init() {
+        #if os(macOS)
         Task {
+            do { try await loadIfNeeded() }
+            catch { DiagLog.log("keystore", "startup load failed: \(error.localizedDescription)") }
+        }
+        #endif
+    }
+
+    func loadIfNeeded(using load: @escaping () throws -> [any KeyBackend] = KeyStore.loadPersistedKeys) async throws {
+        if let loadTask { return try await loadTask.value }
+        guard !didLoad else { return }
+        let task = Task {
             #if os(macOS)
             await Keychain.migrateIfNeeded()
             #endif
-            for key in KeyStore.loadAll() {
+            for key in try load() {
                 await agent.add(key)
                 if key.requiresUserPresence { hardwareKeyIDs.insert(key.id.rawValue) }
                 if let scoped = key as? ScopedKey {
@@ -38,7 +51,11 @@ final class AgentStore {
                 #endif
             }
             await refresh()
+            didLoad = true
         }
+        loadTask = task
+        defer { loadTask = nil }
+        try await task.value
     }
 
     #if os(iOS)
@@ -229,36 +246,36 @@ final class AgentStore {
     func exportableSecurityKeyMetadata() -> [ExportedSecurityKey] { KeyStore.loadSecurityKeyMetadata() }
 
     @discardableResult
-    func importSecurityKeyMetadata(_ metadata: ExportedSecurityKey) async -> Bool {
+    func importSecurityKeyMetadata(_ metadata: ExportedSecurityKey) async throws -> Bool {
         guard !metadata.credentialID.isEmpty, !metadata.publicBlob.isEmpty else { return false }
         let known = Set(KeyStore.loadSecurityKeyMetadata().map(\.publicBlob))
         guard !known.contains(metadata.publicBlob) else { return false }
-        return (try? KeyStore.saveSecurityKeyMetadata(metadata)) != nil
+        try KeyStore.saveSecurityKeyMetadata(metadata)
+        return true
     }
     #endif
 
     /// Import a software key from a config bundle, skipping duplicates.
-    func importKey(_ key: FileKey) async {
-        let existing = Set(identities.map { SSHKeyFormat.fingerprint(ofPublicKeyBlob: $0.blob) })
-        guard !existing.contains(SSHKeyFormat.fingerprint(ofPublicKeyBlob: key.publicKey.blob)) else { return }
+    func importKey(_ key: FileKey) async throws -> Bool {
+        try await loadIfNeeded()
+        guard !identities.contains(where: { $0.blob == key.publicKey.blob }) else { return false }
         // Persist before adopting it in-memory (see generateKey): a failed write
         // must not leave a phantom key the agent uses but the Keychain doesn't hold.
-        do { try KeyStore.save(key) }
-        catch { DiagLog.log("keystore", "import save failed: \(error.localizedDescription)"); return }
+        try KeyStore.save(key)
         await agent.add(key)
         await refresh()
+        return true
     }
 
     #if os(iOS)
     /// Import hardware security-key metadata from a config bundle, skipping
     /// duplicates. The physical key is still required for every signature.
     @discardableResult
-    func importSecurityKeyMetadata(_ metadata: ExportedSecurityKey) async -> Bool {
+    func importSecurityKeyMetadata(_ metadata: ExportedSecurityKey) async throws -> Bool {
         guard metadata.credentialID.isEmpty == false,
               Self.isPlausibleSecurityKeyBlob(metadata.publicBlob) else { return false }
-        let id = SSHKeyFormat.fingerprint(ofPublicKeyBlob: metadata.publicBlob)
-        let existing = Set(identities.map { SSHKeyFormat.fingerprint(ofPublicKeyBlob: $0.blob) })
-        guard !existing.contains(id) else { return false }
+        try await loadIfNeeded()
+        guard !identities.contains(where: { $0.blob == metadata.publicBlob }) else { return false }
 
         switch metadata.kind {
         case "webauthn":
@@ -266,8 +283,7 @@ final class AgentStore {
                                                credentialID: metadata.credentialID,
                                                application: metadata.application ?? WebAuthnCoordinator.relyingPartyID,
                                                comment: metadata.comment.isEmpty ? "iOS security key" : metadata.comment)
-            do { try KeyStore.saveWebAuthn(key) }
-            catch { DiagLog.log("keystore", "security-key metadata import save failed: \(error.localizedDescription)"); return false }
+            try KeyStore.saveWebAuthn(key)
             await agent.add(key)
             hardwareKeyIDs.insert(key.id.rawValue)
             securityKeyIDs.insert(key.id.rawValue)
@@ -276,8 +292,7 @@ final class AgentStore {
                                             credentialID: metadata.credentialID,
                                             application: metadata.application ?? Fido2Coordinator.application,
                                             comment: metadata.comment.isEmpty ? "FIDO2 security key" : metadata.comment)
-            do { try KeyStore.saveFido2(key) }
-            catch { DiagLog.log("keystore", "security-key metadata import save failed: \(error.localizedDescription)"); return false }
+            try KeyStore.saveFido2(key)
             await agent.add(key)
             hardwareKeyIDs.insert(key.id.rawValue)
             securityKeyIDs.insert(key.id.rawValue)

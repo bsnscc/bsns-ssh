@@ -9,6 +9,7 @@ import cc.bsns.ssh.core.RsaSignatureAlgorithm
 import cc.bsns.ssh.core.SshDecoder
 import cc.bsns.ssh.core.SshKeyFormat
 import cc.bsns.ssh.transport.KeystoreSigner
+import java.io.IOException
 import java.security.KeyStore
 import java.util.Base64
 import java.util.UUID
@@ -98,7 +99,13 @@ private class SecureKeyStore(context: Context) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, wrapKey()) }
         val blob = cipher.iv + cipher.doFinal(material)
         val id = UUID.randomUUID().toString()
-        prefs.edit().putString(id, "$algorithm|${Base64.getEncoder().encodeToString(blob)}|$comment").apply()
+        val saved = prefs.edit().putString(id, "$algorithm|${Base64.getEncoder().encodeToString(blob)}|$comment").commit()
+        if (!saved) {
+            // A failed commit still updates the in-memory preferences. Remove the
+            // unsaved entry so retrying the import doesn't see a phantom duplicate.
+            prefs.edit().remove(id).commit()
+            throw IOException("Couldn't save the private key.")
+        }
         return id
     }
 

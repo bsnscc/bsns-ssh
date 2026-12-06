@@ -3,7 +3,7 @@ import Security
 import BsnsSSHCore
 
 /// Persists FileKey material in the iOS Keychain — hardware-protected at rest,
-/// device-bound, available after first unlock. (Secure Enclave / hardware-token
+/// device-bound, available while unlocked. (Secure Enclave / hardware-token
 /// keys never pass through here; they're non-extractable by construction.)
 enum KeyStore {
     private static let service = "cc.bsns.ssh.keys"
@@ -11,6 +11,7 @@ enum KeyStore {
     enum StoreError: Error, LocalizedError {
         case encodeFailed
         case keychain(OSStatus)
+        case keychainRead(OSStatus)
 
         var errorDescription: String? {
             switch self {
@@ -18,6 +19,9 @@ enum KeyStore {
             case .keychain(let status):
                 let detail = SecCopyErrorMessageString(status, nil) as String? ?? "OSStatus \(status)"
                 return "Couldn't save the key to the Keychain: \(detail)."
+            case .keychainRead(let status):
+                let detail = SecCopyErrorMessageString(status, nil) as String? ?? "OSStatus \(status)"
+                return "Couldn't read saved keys from the Keychain: \(detail)."
             }
         }
     }
@@ -138,7 +142,11 @@ enum KeyStore {
     }
 
     /// All persisted keys as their backends (software + enclave).
-    static func loadAll() -> [any KeyBackend] {
+    static func loadAll() -> [any KeyBackend] { (try? loadPersistedKeys()) ?? [] }
+
+    /// An inaccessible Keychain is not an empty one. Callers initializing the
+    /// agent must be able to retry rather than caching an empty result.
+    static func loadPersistedKeys() throws -> [any KeyBackend] {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -147,8 +155,10 @@ enum KeyStore {
             kSecMatchLimit as String: kSecMatchLimitAll,
         ]
         var result: AnyObject?
-        guard SecItemCopyMatching(Keychain.scoped(query) as CFDictionary, &result) == errSecSuccess,
-              let items = result as? [[String: Any]] else { return [] }
+        let status = SecItemCopyMatching(Keychain.scoped(query) as CFDictionary, &result)
+        if status == errSecItemNotFound { return [] }
+        guard status == errSecSuccess else { throw StoreError.keychainRead(status) }
+        guard let items = result as? [[String: Any]] else { throw StoreError.keychainRead(errSecDecode) }
 
         return items.compactMap { item -> (any KeyBackend)? in
             guard let data = item[kSecValueData as String] as? Data,
